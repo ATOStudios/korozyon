@@ -1,0 +1,1277 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sanal Laboratuvar: Korozyon (2D Optimize)</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- FontAwesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- KaTeX -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+
+    <!-- Analog/Dijital Ekran Fontu -->
+    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+    
+    <!-- html2canvas -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        body { margin: 0; background-color: #020617; color: #e2e8f0; font-family: ui-sans-serif, system-ui, sans-serif; overflow: hidden; }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: #0f172a; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #334155; border-radius: 10px; }
+        
+        /* Dijital Analog Font Sınıfı */
+        .font-digital { font-family: 'Share Tech Mono', monospace; }
+
+        /* Su yüzeyi dalgalanması (Taşma yapmaz) */
+        @keyframes surface-wave {
+            0% { background-position: 0px 0px; }
+            100% { background-position: 40px 0px; }
+        }
+        .water-surface {
+            position: absolute; top: -4px; left: 0; right: 0; height: 8px;
+            background: radial-gradient(circle at 50% 100%, rgba(255,255,255,0.3) 3px, transparent 4px) repeat-x;
+            background-size: 20px 8px;
+            animation: surface-wave 3s linear infinite;
+        }
+
+        /* Modern Animasyonlar */
+        @keyframes popupAlert {
+            0% { opacity: 0; transform: translate(-50%, -10px) scale(0.95); }
+            100% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+        }
+        .animate-popup {
+            animation: popupAlert 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        @keyframes slideRightFade {
+            0% { transform: translateX(0) scale(1); opacity: 1; }
+            100% { transform: translateX(150px) scale(0.5); opacity: 0; }
+        }
+        .animate-slide-right {
+            animation: slideRightFade 4s ease-out infinite;
+        }
+
+        .uv-glow { filter: drop-shadow(0 0 20px rgba(217, 70, 239, 0.9)); }
+        .capture-container { background-color: #020617 !important; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        const MathText = ({ math, block = false, katexLoaded }) => {
+            const containerRef = useRef(null);
+            useEffect(() => {
+                if (katexLoaded && window.katex && containerRef.current) {
+                    try {
+                        window.katex.render(math, containerRef.current, { throwOnError: false, displayMode: block });
+                    } catch (e) {
+                        containerRef.current.innerText = math; 
+                    }
+                } else if (containerRef.current) {
+                    containerRef.current.innerText = math;
+                }
+            }, [math, katexLoaded, block]);
+            return <span ref={containerRef} className={block ? "block text-center" : "inline-block"} />;
+        };
+
+        function App() {
+            const [katexLoaded, setKatexLoaded] = useState(false); 
+            const [isRunning, setIsRunning] = useState(true);
+            const [timeScale, setTimeScale] = useState(1);
+            const [waterLevel, setWaterLevel] = useState(50); 
+            const [oxygen, setOxygen] = useState(50);
+            const [salinity, setSalinity] = useState(0);
+            const [temperature, setTemperature] = useState(25);
+            const [protection, setProtection] = useState('none');
+            const [rustLevel, setRustLevel] = useState(0);
+            const [reactionRate, setReactionRate] = useState(0);
+            const [rateGraphData, setRateGraphData] = useState(Array(40).fill(0));
+            const [showRateGraph, setShowRateGraph] = useState(false);
+            const [activeTip, setActiveTip] = useState(null);
+            const [showMicroscope, setShowMicroscope] = useState(true);
+            
+            const [showIndicator, setShowIndicator] = useState(false);
+            const [stirrerOn, setStirrerOn] = useState(false);
+            const [voltage, setVoltage] = useState("0.00");
+            const [pH, setPH] = useState("7.00");
+            const [showEquations, setShowEquations] = useState(false);
+            const [uvMode, setUvMode] = useState(false);
+            const [cameraView, setCameraView] = useState('default');
+            
+            const [virtualDays, setVirtualDays] = useState(0);
+            const [graphData, setGraphData] = useState(Array(40).fill(0)); 
+            const [logs, setLogs] = useState([{ time: '0 Gün', msg: '[SİSTEM] Laboratuvar başlatıldı.' }]);
+            const [insightAlert, setInsightAlert] = useState(null);
+            
+            const [showIndicatorTip, setShowIndicatorTip] = useState(false);
+            const [showRustTip, setShowRustTip] = useState(false);
+
+            const captureRef = useRef(null);
+            const logsContainerRef = useRef(null);
+            const canvasRef = useRef(null);
+            const oscillatorCanvasRef = useRef(null); // Osiloskop için ref tanımlandı
+            const animationRef = useRef(null);
+            
+            const hasAlertedTemp = useRef(false);
+            const hasAlertedSalinity = useRef(false);
+            const rustTipTimeoutRef = useRef(null);
+            const hasShownPHAlert = useRef(false);
+
+            const stateRef = useRef({
+                waterLevel: 50, oxygen: 50, salinity: 0, temperature: 25,
+                protection: 'none', rustLevel: 0, reactionRate: 0, isRunning: true, timeScale: 1, 
+                showIndicator: false, stirrerOn: false, uvMode: false, pH: 7.00, anodeHealth: 100,
+                virtualDays: 0, time: 0
+            });
+            const graphDataRef = useRef(Array(40).fill(0));
+            const rateGraphDataRef = useRef(Array(40).fill(0));
+            
+            const particlesRef = useRef({
+                bubbles: [], flakes: [], steam: [], ions: [], electrons: []
+            });
+
+            const alertStyles = {
+                red: { bg: 'bg-red-950/95', border: 'border-red-500', title: 'text-red-300', text: 'text-red-100/90', icon: 'text-red-400', btn: 'bg-red-900/50 hover:bg-red-500/50 text-red-200' },
+                slate: { bg: 'bg-slate-900/95', border: 'border-slate-500', title: 'text-slate-300', text: 'text-slate-100/90', icon: 'text-slate-400', btn: 'bg-slate-800/50 hover:bg-slate-500/50 text-slate-200' },
+                indigo: { bg: 'bg-indigo-950/95', border: 'border-indigo-500', title: 'text-indigo-300', text: 'text-indigo-100/90', icon: 'text-indigo-400', btn: 'bg-indigo-900/50 hover:bg-indigo-500/50 text-indigo-200' },
+                emerald: { bg: 'bg-emerald-950/95', border: 'border-emerald-500', title: 'text-emerald-300', text: 'text-emerald-100/90', icon: 'text-emerald-400', btn: 'bg-emerald-900/50 hover:bg-emerald-500/50 text-emerald-200' },
+                orange: { bg: 'bg-orange-950/95', border: 'border-orange-500', title: 'text-orange-300', text: 'text-orange-100/90', icon: 'text-orange-400', btn: 'bg-orange-900/50 hover:bg-orange-500/50 text-orange-200' },
+                amber: { bg: 'bg-amber-950/95', border: 'border-amber-500', title: 'text-amber-300', text: 'text-amber-100/90', icon: 'text-amber-400', btn: 'bg-amber-900/50 hover:bg-amber-500/50 text-amber-200' }
+            };
+
+            const formatVirtualTime = (days) => {
+                const y = Math.floor(days / 365);
+                const m = Math.floor((days % 365) / 30);
+                const d = Math.floor((days % 365) % 30);
+                let str = "";
+                if (y > 0) str += `${y} Yıl `;
+                if (m > 0 || y > 0) str += `${m} Ay `;
+                str += `${d} Gün`;
+                return str;
+            };
+
+            const addLog = useCallback((msg) => {
+                setLogs(prev => [...prev, { time: formatVirtualTime(stateRef.current.virtualDays), msg }]);
+            }, []);
+
+            useEffect(() => {
+                if (logsContainerRef.current) {
+                    logsContainerRef.current.scrollTop = logsContainerRef.current.scrollHeight;
+                }
+            }, [logs]);
+
+            useEffect(() => {
+                const checkInterval = setInterval(() => {
+                    if (window.katex) {
+                        setKatexLoaded(true);
+                        clearInterval(checkInterval);
+                    }
+                }, 500);
+                return () => clearInterval(checkInterval);
+            }, []);
+
+            useEffect(() => {
+                stateRef.current = { ...stateRef.current, waterLevel, oxygen, salinity, temperature, protection, isRunning, timeScale, showIndicator, stirrerOn, uvMode };
+            }, [waterLevel, oxygen, salinity, temperature, protection, isRunning, timeScale, showIndicator, stirrerOn, uvMode]);
+
+            useEffect(() => {
+                if (temperature >= 95 && !hasAlertedTemp.current) {
+                    hasAlertedTemp.current = true;
+                    addLog("[UYARI] Su kaynama noktasına ulaştı! Buharlaşma başladı.");
+                    setInsightAlert({ title: "Kinetik Enerji Zirvede! (Kaynama)", desc: "Sıcaklık çok yüksek. Su kaynıyor, buharlaşıyor. Korozyon ve gaz çıkışı aşırı ivmelendi.", targets: ['temperature', 'rustLevel'], color: "red" });
+                } else if (temperature < 90) { hasAlertedTemp.current = false; }
+
+                if (salinity >= 70 && !hasAlertedSalinity.current) {
+                    hasAlertedSalinity.current = true;
+                    addLog("[BİLGİ] Aşırı tuzluluk tespit edildi. İletkenlik maksimumda.");
+                    setInsightAlert({ title: "Aşırı İletken Elektrolit!", desc: "Tuz oranı kritik seviyede. Tuzlu su, elektronların transferini çok daha kolaylaştırır.", targets: ['salinity', 'rustLevel'], color: "slate" });
+                } else if (salinity < 40) { hasAlertedSalinity.current = false; }
+            }, [temperature, salinity, addLog]);
+
+            useEffect(() => {
+                let timeoutId;
+                if (showIndicator) {
+                    setShowIndicatorTip(true);
+                    timeoutId = setTimeout(() => setShowIndicatorTip(false), 8000); 
+                } else {
+                    setShowIndicatorTip(false);
+                }
+                return () => clearTimeout(timeoutId);
+            }, [showIndicator]);
+
+            useEffect(() => {
+                if (rustLevel > 22 && (protection === 'none' || protection === 'copper') && waterLevel > 10) {
+                    if (!rustTipTimeoutRef.current && !showRustTip) {
+                        setShowRustTip(true);
+                        addLog("[REAKSİYON] Fiziksel kütle kaybı ve tortu çökmesi hızlandı.");
+                        rustTipTimeoutRef.current = setTimeout(() => {
+                            setShowRustTip(false);
+                        }, 6000); 
+                    }
+                } else {
+                    if (rustTipTimeoutRef.current && showRustTip) {
+                        clearTimeout(rustTipTimeoutRef.current);
+                        rustTipTimeoutRef.current = null;
+                        setShowRustTip(false);
+                    }
+                }
+            }, [rustLevel, protection, waterLevel, addLog, showRustTip]);
+
+            useEffect(() => {
+                if (parseFloat(pH) > 8.2 && !hasShownPHAlert.current) {
+                    hasShownPHAlert.current = true;
+                    addLog("[KİMYA] Ortam bazikleşti (pH > 8.2). OH⁻ iyonu konsantrasyonu yüksek.");
+                } else if (parseFloat(pH) <= 8.2) { hasShownPHAlert.current = false; }
+            }, [pH, addLog]);
+
+            const handleProtectionChange = (type) => {
+                setProtection(type); setIsRunning(true);
+                if (type === 'zinc') {
+                    addLog("[İŞLEM] Galvanizleme (Çinko Kaplama) uygulandı.");
+                    setInsightAlert({ title: "Galvanizleme (Zn) Devrede", desc: "Çinko demirden aktif olduğu için kurban edilir. pH yükselir, voltaj düşer.", targets: ['pH', 'voltage'], color: "indigo" });
+                } else if (type === 'cathodic') {
+                    addLog("[İŞLEM] Kurban Anot (Magnezyum) sisteme bağlandı.");
+                    setInsightAlert({ title: "Kurban Anot (Mg) Bağlandı", desc: "Magnezyum metali kendini feda ediyor! Pil gerilimi anında fırladı.", targets: ['voltage'], color: "emerald" });
+                } else if (type === 'copper') {
+                    addLog("[UYARI] Galvanik Hata: Demire Bakır (Cu) bağlandı! Hızlı erime bekleniyor.");
+                    setInsightAlert({ title: "DİKKAT: Galvanik Korozyon!", desc: "Demire kendinden DAHA AZ aktif olan Bakır bağladınız. Paslanma ve ERİME yıkıcı bir hızla artacak!", targets: ['voltage', 'rustLevel'], color: "amber" });
+                } else if (type === 'paint') {
+                    addLog("[İŞLEM] Fiziksel bariyer (Boya) uygulandı. Reaksiyon durduruldu.");
+                    setInsightAlert({ title: "Fiziksel Bariyer (Boya)", desc: "Su ve oksijenin teması kesildi. Tepkime durduğu için voltaj 0V'a düştü.", targets: ['voltage', 'rustLevel'], color: "red" });
+                } else {
+                    addLog("[İŞLEM] Tüm koruma yöntemleri kaldırıldı.");
+                    setInsightAlert({ title: "Koruma Kaldırıldı", desc: "Demir dış etkilere tamamen açık! Korozyon ivmelenecek.", targets: ['rustLevel'], color: "orange" });
+                }
+            };
+
+            const loadScenario = (scenarioId) => {
+                setIsRunning(true);
+                if (scenarioId === 'dry') {
+                    setWaterLevel(0); setOxygen(80); setSalinity(0); setTemperature(25); setProtection('none');
+                    addLog("[SENARYO] Kuru Hava modu yüklendi.");
+                    setInsightAlert({ title: "Kuru Hava (Oksidasyon)", desc: "Elektrolit olmadığı için korozyon durma noktasına gelir.", targets: ['waterLevel', 'rustLevel'], color: "slate" });
+                } else if (scenarioId === 'humid') {
+                    setWaterLevel(40); setOxygen(60); setSalinity(0); setTemperature(25); setProtection('none');
+                    addLog("[SENARYO] Nemli Atmosfer modu yüklendi.");
+                    setInsightAlert({ title: "Nemli Atmosfer", desc: "Su ve Oksijen bulunduğu için kararlı paslanma başlar.", targets: ['waterLevel', 'oxygen'], color: "indigo" });
+                } else if (scenarioId === 'salt') {
+                    setWaterLevel(70); setOxygen(50); setSalinity(80); setTemperature(25); setProtection('none');
+                    addLog("[SENARYO] Deniz Suyu modu yüklendi. Pitting korozyonu bekleniyor.");
+                    setInsightAlert({ title: "Deniz Suyu (Tuzlu)", desc: "Yüksek tuzluluk iletkenliği muazzam artırır. Çukur korozyonu hızlanır.", targets: ['salinity'], color: "orange" });
+                } else if (scenarioId === 'galvanic') {
+                    setWaterLevel(60); setOxygen(50); setSalinity(30); setTemperature(25); handleProtectionChange('copper');
+                }
+            };
+
+            const resetSimulation = () => {
+                setRustLevel(0); setReactionRate(0); setVirtualDays(0); 
+                setGraphData(Array(40).fill(0)); setRateGraphData(Array(40).fill(0));
+                graphDataRef.current = Array(40).fill(0); rateGraphDataRef.current = Array(40).fill(0);
+                stateRef.current.rustLevel = 0; stateRef.current.reactionRate = 0; 
+                stateRef.current.anodeHealth = 100; 
+                stateRef.current.pH = 7.00; stateRef.current.virtualDays = 0;
+                setInsightAlert(null); setProtection('none'); setStirrerOn(false);
+                setShowRustTip(false);
+                if (rustTipTimeoutRef.current) { clearTimeout(rustTipTimeoutRef.current); rustTipTimeoutRef.current = null; }
+                addLog("[SİSTEM] Laboratuvar sıfırlandı. Metal temizlendi.");
+                particlesRef.current = { bubbles: [], flakes: [], steam: [], ions: [], electrons: [] };
+            };
+
+            const takeScreenshot = () => {
+                if (!captureRef.current) return;
+                addLog("[SİSTEM] Rapor (Görsel) hazırlanıyor...");
+                html2canvas(captureRef.current, { backgroundColor: '#020617', useCORS: true }).then(canvas => {
+                    const url = canvas.toDataURL("image/png");
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `Korozyon_Raporu_${Math.round(stateRef.current.virtualDays)}Gun.png`;
+                    a.click();
+                    addLog("[BAŞARILI] Rapor bilgisayara indirildi.");
+                }).catch(err => {
+                    addLog("[HATA] Rapor alınamadı.");
+                });
+            };
+
+            const handleCameraChange = (view) => {
+                setCameraView(view);
+                if (view === 'default') {
+                    addLog("[KAMERA] Genel görünüme geçildi.");
+                } else if (view === 'macro') {
+                    addLog("[KAMERA] Makro (Yakın) çekim moduna geçildi.");
+                }
+            };
+
+            const getWirePath = (t) => {
+                const l1 = 208/636, c1 = 31/636, l2 = 166/636, c2 = 31/636, l3 = 200/636;
+                if (t < l1) {
+                    const pt = t / l1; return { x: -56, y: 168 - (208 * pt) };
+                } else if (t < l1 + c1) {
+                    const pt = (t - l1) / c1;
+                    const x = Math.pow(1-pt,2)*(-56) + 2*(1-pt)*pt*(-56) + Math.pow(pt,2)*(-36);
+                    const y = Math.pow(1-pt,2)*(-40) + 2*(1-pt)*pt*(-60) + Math.pow(pt,2)*(-60);
+                    return { x, y };
+                } else if (t < l1 + c1 + l2) {
+                    const pt = (t - l1 - c1) / l2; return { x: -36 + (166 * pt), y: -60 };
+                } else if (t < l1 + c1 + l2 + c2) {
+                    const pt = (t - l1 - c1 - l2) / c2;
+                    const x = Math.pow(1-pt,2)*(130) + 2*(1-pt)*pt*(150) + Math.pow(pt,2)*(150);
+                    const y = Math.pow(1-pt,2)*(-60) + 2*(1-pt)*pt*(-60) + Math.pow(pt,2)*(-40);
+                    return { x, y };
+                } else {
+                    const pt = Math.min(1, Math.max(0, (t - l1 - c1 - l2 - c2) / l3)); 
+                    return { x: 150, y: -40 + (200 * pt) };
+                }
+            };
+
+            const drawLatexIon = (ctx, base, sup, x, y, color, uvMode, life) => {
+                const alpha = uvMode ? Math.min(1, life * 1.5) : life;
+                ctx.globalAlpha = alpha;
+                
+                ctx.font = 'italic bold 20px "Times New Roman", serif';
+                const baseWidth = ctx.measureText(base).width;
+                ctx.font = 'bold 12px sans-serif';
+                const supWidth = ctx.measureText(sup).width;
+                
+                const totalWidth = baseWidth + supWidth;
+                const startX = x - totalWidth / 2;
+                
+                ctx.font = 'italic bold 20px "Times New Roman", serif';
+                ctx.lineWidth = 4; ctx.strokeStyle = '#000'; 
+                ctx.strokeText(base, startX + baseWidth/2, y);
+                ctx.fillStyle = color; 
+                ctx.fillText(base, startX + baseWidth/2, y);
+                if (uvMode) { ctx.fillStyle = '#fff'; ctx.fillText(base, startX + baseWidth/2, y); }
+                
+                const supX = startX + baseWidth + supWidth/2;
+                const supY = y - 8;
+                ctx.font = 'bold 12px sans-serif';
+                ctx.strokeText(sup, supX, supY);
+                ctx.fillStyle = color; 
+                ctx.fillText(sup, supX, supY);
+                if (uvMode) { ctx.fillStyle = '#fff'; ctx.fillText(sup, supX, supY); }
+                
+                ctx.globalAlpha = 1.0;
+            };
+
+            useEffect(() => {
+                const canvas = canvasRef.current;
+                if (!canvas) return;
+                const ctx = canvas.getContext('2d');
+                
+                const resize = () => {
+                    canvas.width = canvas.offsetWidth;
+                    canvas.height = canvas.offsetHeight;
+                };
+                window.addEventListener('resize', resize);
+                resize();
+
+                const loop = () => {
+                    animationRef.current = requestAnimationFrame(loop);
+                    const state = stateRef.current;
+                    const dt = 0.016 * state.timeScale;
+                    state.time += dt;
+
+                    let baseRate = 0;
+                    if (state.isRunning && state.waterLevel > 10) {
+                        const tempMultiplier = Math.max(0.2, state.temperature / 25);
+                        baseRate = (state.waterLevel / 100) * (state.oxygen / 100) * 0.002 * tempMultiplier * state.timeScale;
+                        if (state.salinity > 0) baseRate *= (1 + (state.salinity / 30));
+                        
+                        if (state.stirrerOn) baseRate *= 1.6;
+
+                        if (state.protection === 'paint' || state.protection === 'zinc') {
+                            baseRate = 0;
+                        } else if (state.protection === 'cathodic') {
+                            if (state.anodeHealth > 0) {
+                                state.anodeHealth -= baseRate * 2;
+                                baseRate = 0;
+                            }
+                        } else if (state.protection === 'copper') {
+                            baseRate *= 4.0;
+                        }
+
+                        if (baseRate > 0 && state.rustLevel < 100) {
+                            state.rustLevel = Math.min(100, state.rustLevel + baseRate);
+                            if (Math.random() < 0.1) setRustLevel(state.rustLevel);
+                        }
+
+                        state.reactionRate = (baseRate / (state.timeScale || 1)) * 50000;
+                        if (Math.random() < 0.1) setReactionRate(state.reactionRate);
+
+                        state.virtualDays += (dt * 3 * Math.max(0.5, baseRate * 100));
+                        if (Math.random() < 0.1) setVirtualDays(Math.floor(state.virtualDays));
+
+                        if (Math.random() < 0.05) { 
+                            graphDataRef.current.shift(); 
+                            graphDataRef.current.push(state.rustLevel); 
+                            setGraphData([...graphDataRef.current]); 
+                            
+                            rateGraphDataRef.current.shift();
+                            rateGraphDataRef.current.push(state.reactionRate);
+                            setRateGraphData([...rateGraphDataRef.current]);
+                        }
+
+                        let targetPh = 7.0;
+                        if (baseRate > 0 && !['paint','zinc','cathodic'].includes(state.protection)) targetPh = 7.0 + (state.rustLevel / 100) * 3.8; 
+                        if (state.protection === 'cathodic') targetPh = 10.5; 
+                        if (state.protection === 'zinc') targetPh = 9.5; 
+                        if (state.protection === 'copper') targetPh = 11.0; 
+                        state.pH += (targetPh - state.pH) * (0.02 * state.timeScale);
+                    } else if (state.waterLevel <= 10) {
+                        state.pH += (7.0 - state.pH) * (0.05 * state.timeScale); 
+                    }
+                    if (Math.random() < 0.1) setPH(state.pH.toFixed(2));
+                    
+                    if (Math.random() < 0.1) {
+                        let currentVolts = 0;
+                        if (state.isRunning && state.waterLevel > 10) {
+                            if (state.protection === 'cathodic') currentVolts = 1.63 + Math.random() * 0.05; 
+                            else if (state.protection === 'zinc') currentVolts = 0.32 + Math.random() * 0.02; 
+                            else if (state.protection === 'copper') currentVolts = -0.78 - Math.random() * 0.05; 
+                            else if (state.protection === 'paint') currentVolts = 0.00;
+                            else if (state.rustLevel > 0) currentVolts = 0.44 + Math.random() * 0.08; 
+                        }
+                        setVoltage(currentVolts.toFixed(2));
+                    }
+
+                    ctx.clearRect(0, 0, canvas.width, canvas.height);
+                    const cw = canvas.width;
+                    const ch = canvas.height;
+                    const waterY = ch - 8 - (ch * (state.waterLevel * 0.8 / 100));
+
+                    const isBoiling = state.temperature >= 95;
+                    const reactionActive = baseRate > 0 || state.protection === 'cathodic' || state.protection === 'zinc' || isBoiling;
+                    const tempMultiplier = isBoiling ? 4.0 : Math.max(0.5, state.temperature / 25); 
+
+                    const p = particlesRef.current;
+
+                    // GPU Koruması (Particle Limiter)
+                    if (p.bubbles.length > 50) p.bubbles.splice(0, p.bubbles.length - 50);
+                    if (p.ions.length > 40) p.ions.splice(0, p.ions.length - 40);
+                    if (p.flakes.length > 40) p.flakes.splice(0, p.flakes.length - 40);
+                    if (p.steam.length > 30) p.steam.splice(0, p.steam.length - 30);
+
+                    // YENİ: Akustik Emisyon (Osiloskop) Çizimi
+                    const oscCanvas = oscillatorCanvasRef.current;
+                    if (oscCanvas) {
+                        const octx = oscCanvas.getContext('2d');
+                        octx.clearRect(0, 0, oscCanvas.width, oscCanvas.height);
+                        octx.beginPath();
+                        octx.strokeStyle = '#4ade80'; 
+                        octx.lineWidth = 1.5;
+                        
+                        const baseAmp = (reactionActive || state.stirrerOn) ? Math.min(15, state.reactionRate / 5) : 0.5;
+                        const noiseLevel = isBoiling ? baseAmp * 1.5 : baseAmp;
+                        
+                        for(let x = 0; x < oscCanvas.width; x++) {
+                            const noise = (Math.random() - 0.5) * noiseLevel;
+                            const wave = Math.sin(x * 0.2 + state.time * 15) * (baseAmp * 0.2);
+                            const y = (oscCanvas.height / 2) + wave + noise;
+                            if (x === 0) octx.moveTo(x, y);
+                            else octx.lineTo(x, y);
+                        }
+                        octx.stroke();
+                        
+                        octx.strokeStyle = 'rgba(34, 197, 94, 0.2)';
+                        octx.beginPath(); octx.moveTo(0, oscCanvas.height/2); octx.lineTo(oscCanvas.width, oscCanvas.height/2); octx.stroke();
+                    }
+
+                    // 1. Buhar
+                    if (isBoiling && state.waterLevel > 5 && state.isRunning) {
+                        if (Math.random() < 0.3 * state.timeScale) {
+                            p.steam.push({
+                                x: cw/2 + (Math.random() - 0.5) * 80, y: waterY - 5,
+                                vx: (Math.random() - 0.5) * 0.5, vy: -1 - Math.random(),
+                                life: 1.0, size: 10 + Math.random() * 20
+                            });
+                        }
+                    }
+                    p.steam.forEach((s, i) => {
+                        s.x += s.vx * state.timeScale; s.y += s.vy * state.timeScale; s.life -= 0.01 * state.timeScale;
+                        ctx.fillStyle = `rgba(255,255,255,${s.life * 0.5})`;
+                        ctx.beginPath(); ctx.arc(s.x, s.y, s.size + (1-s.life)*20, 0, Math.PI*2); ctx.fill();
+                        if (s.life <= 0) p.steam.splice(i, 1);
+                    });
+
+                    // 2. Reaksiyon Baloncukları (Çivi altından)
+                    if (reactionActive && state.isRunning && state.waterLevel > 10) {
+                        if (Math.random() < 0.4 * state.timeScale * tempMultiplier) {
+                            p.bubbles.push({
+                                x: cw/2 + (Math.random() - 0.5) * 40, 
+                                y: ch - 20,                           
+                                vx: (Math.random() - 0.5) * 0.5, vy: -1 - Math.random() * tempMultiplier,
+                                size: 2 + Math.random() * 3
+                            });
+                        }
+                    }
+                    
+                    p.bubbles.forEach((b, i) => {
+                        b.x += b.vx * state.timeScale; b.y += b.vy * state.timeScale;
+                        ctx.fillStyle = state.uvMode ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.6)';
+                        ctx.beginPath(); ctx.arc(b.x, b.y, b.size, 0, Math.PI*2); ctx.fill();
+                        if (b.y < waterY + 5) p.bubbles.splice(i, 1); 
+                    });
+
+                    // 3. Pas Tortuları
+                    const isRustingHeavily = state.rustLevel > 15 && (state.protection === 'none' || state.protection === 'copper');
+                    if (isRustingHeavily && state.isRunning && state.waterLevel > 5) {
+                        if (Math.random() < 0.2 * state.timeScale) {
+                            p.flakes.push({
+                                x: cw/2 + (Math.random() - 0.5) * 30, y: ch - 100 + Math.random() * 60,
+                                vx: (Math.random() - 0.5) * 0.2, vy: 0.5 + Math.random() * 0.5,
+                                size: 2 + Math.random() * 3
+                            });
+                        }
+                    }
+                    p.flakes.forEach((f, i) => {
+                        f.x += f.vx * state.timeScale; f.y += f.vy * state.timeScale;
+                        ctx.fillStyle = '#7c2d12'; 
+                        ctx.fillRect(f.x, f.y, f.size, f.size);
+                        if (f.y > ch - 15) p.flakes.splice(i, 1); 
+                    });
+
+                    // 4. İyonlar
+                    if (reactionActive && state.isRunning && state.waterLevel > 10) {
+                        if (Math.random() < 0.015 * state.timeScale) { 
+                            let base = 'Fe', sup = '2+', color = '#f97316';
+                            if (state.protection === 'cathodic') { base = 'Mg'; color = '#9ca3af'; }
+                            else if (state.protection === 'zinc') { base = 'Zn'; color = '#818cf8'; }
+                            if (Math.random() < 0.3) { base = 'OH'; sup='⁻'; color = state.uvMode ? '#ff00ff' : '#d946ef'; }
+                            
+                            p.ions.push({
+                                base, sup, color,
+                                x: cw/2 + (Math.random() - 0.5) * 50,
+                                y: ch - 20,
+                                vy: -0.2 - Math.random() * 0.2,
+                                life: 1.0
+                            });
+                        }
+                    }
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    p.ions.forEach((ion, i) => {
+                        ion.y += ion.vy * state.timeScale; ion.life -= 0.003 * state.timeScale;
+                        drawLatexIon(ctx, ion.base, ion.sup, ion.x, ion.y, ion.color, state.uvMode, ion.life);
+                        if (ion.life <= 0 || ion.y < waterY) p.ions.splice(i, 1);
+                    });
+
+                };
+                loop();
+
+                return () => cancelAnimationFrame(animationRef.current);
+            }, []);
+
+            const isTargeted = (id) => insightAlert?.targets?.includes(id);
+            const currentAlertStyle = insightAlert ? alertStyles[insightAlert.color] : alertStyles.slate;
+
+            const rustProgress = rustLevel / 100;
+            const nailWidth = (protection === 'none' || protection === 'copper') ? Math.max(10, 32 - rustProgress * 20) : 32;
+            const nailColor = protection === 'paint' ? '#ef4444' : 
+                              protection === 'zinc' ? '#e2e8f0' : 
+                              `rgb(${142 - rustProgress*50}, ${155 - rustProgress*110}, ${174 - rustProgress*150})`;
+
+            const getWaterColor = () => {
+                let r=59, g=130, b=246, a=0.5; 
+                
+                if (salinity > 0) {
+                    const s = Math.min(1, salinity / 100);
+                    r = r*(1-s) + 100*s; g = g*(1-s) + 116*s; b = b*(1-s) + 139*s;
+                }
+                if ((protection === 'none' || protection === 'copper') && rustLevel > 0) {
+                    const rs = Math.min(1, rustLevel / 50); 
+                    r = r*(1-rs) + 124*rs; g = g*(1-rs) + 45*rs; b = b*(1-rs) + 18*rs;
+                    a = a*(1-rs) + 0.8*rs;
+                }
+                if (showIndicator && parseFloat(pH) > 8.2) {
+                    const pk = Math.min(1, (parseFloat(pH) - 8.2) / 2);
+                    r = r*(1-pk) + 217*pk; g = g*(1-pk) + 70*pk; b = b*(1-pk) + 239*pk;
+                    a = a*(1-pk) + (uvMode ? 0.9 : 0.8)*pk;
+                }
+                return `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${a})`;
+            };
+
+            return (
+                <div className="flex flex-col h-screen bg-slate-950 text-slate-200 font-sans overflow-hidden selection:bg-blue-500/30">
+                    
+                    <header className="h-16 border-b border-slate-800 bg-slate-900/50 flex items-center justify-between px-6 shrink-0 z-50 relative">
+                        <div className="flex items-center gap-3 w-1/3">
+                            <i className="fa-solid fa-flask text-blue-500 text-xl"></i>
+                            <h1 className="text-xl font-bold tracking-wide whitespace-nowrap hidden sm:block">
+                                Sanal Laboratuvar: <span className="text-blue-400">Elektrokimyasal Korozyon</span>
+                            </h1>
+                        </div>
+                        
+                        <div className="flex gap-10 items-center justify-end w-2/3">
+                            <div className="flex bg-slate-800 border border-slate-700 rounded-lg overflow-hidden shadow-inner w-auto">
+                                <div className="bg-slate-700 px-3 py-1.5 flex items-center justify-center border-r border-slate-600">
+                                    <i className="fa-solid fa-calendar-alt text-emerald-400"></i>
+                                </div>
+                                <div className="px-4 py-1.5 text-sm font-bold text-slate-200 font-mono min-w-[140px] text-center flex items-center justify-center">
+                                    {virtualDays === 0 ? "0 Gün" : formatVirtualTime(virtualDays)}
+                                </div>
+                            </div>
+
+                            <div className="flex gap-4 items-center">
+                                <div className="px-3 py-1.5 bg-slate-800 rounded-full text-xs font-mono text-slate-400 border border-slate-700 flex items-center gap-2 whitespace-nowrap shadow-inner hidden md:flex">
+                                    <span>KaTeX Engine:</span> 
+                                    <div className={`w-2 h-2 rounded-full ${katexLoaded ? 'bg-green-500 shadow-[0_0_8px_#22c55e]' : 'bg-red-500'}`}></div>
+                                </div>
+                                
+                                <button onClick={takeScreenshot} 
+                                    className="flex items-center gap-2 px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-sm font-semibold transition-all shadow-lg border border-indigo-400">
+                                    <i className="fa-solid fa-download"></i> <span className="hidden sm:inline">Rapor Al</span>
+                                </button>
+
+                                <button onClick={() => setShowMicroscope(!showMicroscope)} 
+                                    className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-sm font-semibold transition-all whitespace-nowrap ${
+                                    showMicroscope ? 'bg-blue-600 text-white shadow-lg' : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'
+                                    }`}>
+                                    <i className="fa-solid fa-microscope"></i> <span className="hidden sm:inline">Atomik Görünüm</span>
+                                </button>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div className="flex flex-1 overflow-hidden relative">
+                        
+                        <div ref={captureRef} className={`capture-container flex-1 relative bg-gradient-to-b from-slate-900 to-slate-950 flex items-center justify-center overflow-hidden transition-all duration-700 ${uvMode ? 'uv-mode bg-slate-950' : ''}`}>
+                            
+                            {uvMode && <div className="absolute inset-0 bg-violet-900/10 pointer-events-none mix-blend-screen"></div>}
+
+                            <div className="absolute left-4 top-4 flex flex-col gap-3 z-40">
+                                <div className="bg-slate-900/80 backdrop-blur-md border border-slate-700 p-2 rounded-2xl shadow-xl flex flex-col gap-2">
+                                    <button onClick={() => setUvMode(!uvMode)} 
+                                        className={`p-2 rounded-xl transition-all ${uvMode ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(139,92,246,0.6)]' : 'hover:bg-slate-800 text-slate-400'}`} title="UV İnceleme Işığını Aç/Kapat">
+                                        <i className="fa-solid fa-lightbulb"></i>
+                                    </button>
+                                </div>
+                                <div className="bg-slate-900/80 backdrop-blur-md border border-slate-700 p-2 rounded-2xl shadow-xl flex flex-col gap-2">
+                                    <button onClick={() => handleCameraChange('default')} 
+                                        className={`p-2 rounded-xl transition-all ${cameraView === 'default' ? 'bg-blue-600 text-white shadow-lg' : 'hover:bg-slate-800 text-slate-400'}`} title="Genel Stüdyo Görünümü">
+                                        <i className="fa-solid fa-camera"></i>
+                                    </button>
+                                    <button onClick={() => handleCameraChange('macro')} 
+                                        className={`p-2 rounded-xl transition-all ${cameraView === 'macro' ? 'bg-blue-600 text-white shadow-lg' : 'hover:bg-slate-800 text-slate-400'}`} title="Makro (Yakın) Çekim">
+                                        <i className="fa-solid fa-search-plus"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* YENİ: Time-Lapse (Hızlı Çekim) Göstergesi */}
+                            {timeScale > 1 && (
+                                <div className="absolute top-6 right-6 flex items-center gap-2 text-red-500 font-digital text-xl tracking-widest z-50 animate-pulse drop-shadow-[0_0_8px_rgba(239,68,68,0.8)] select-none">
+                                    <div className="w-3 h-3 bg-red-500 rounded-full shadow-[0_0_10px_#ef4444]"></div>
+                                    REC {timeScale}x
+                                </div>
+                            )}
+
+                            <div className={`relative w-[300px] h-[400px] mt-10 transition-all duration-1000 ease-in-out ${cameraView === 'macro' ? 'scale-[2.5] origin-center translate-y-20' : 'scale-100'}`}>
+                                
+                                {/* Masa */}
+                                <div className="absolute -bottom-4 -left-32 -right-32 h-8 bg-slate-800 rounded-t-full shadow-lg border-t-2 border-slate-700"></div>
+
+                                {/* Cam Beherglas */}
+                                <div className={`absolute inset-0 border-l-4 border-r-4 border-b-8 border-white/20 rounded-b-[40px] z-10 backdrop-blur-[2px] shadow-[inset_0_0_20px_rgba(255,255,255,0.1)] transition-all overflow-hidden ${uvMode ? 'border-violet-500/30 shadow-[inset_0_0_30px_rgba(139,92,246,0.2)]' : ''}`}>
+                                    <div className="absolute top-0 bottom-0 left-2 w-4 bg-gradient-to-r from-white/20 to-transparent rounded-full"></div>
+                                </div>
+
+                                {/* Su Seviyesi (Yüzey dalgası ile) */}
+                                <div className={`absolute bottom-2 left-1 right-1 rounded-b-[32px] transition-all duration-1000 ease-in-out z-0`} style={{ height: `${waterLevel * 0.8}%`, backgroundColor: getWaterColor() }}>
+                                    {waterLevel > 0 && <div className="water-surface"></div>}
+                                </div>
+
+                                {/* Dip Tortusu (Biriken Pas Yığını) */}
+                                {rustLevel > 0 && (protection === 'none' || protection === 'copper') && (
+                                    <div className="absolute bottom-2 left-1/2 -translate-x-1/2 bg-[#451a03]/80 rounded-t-[40px] rounded-b-[30px] z-10 transition-all duration-1000 blur-[2px] mix-blend-multiply" 
+                                         style={{ width: `${Math.min(90, rustLevel * 2.5)}%`, height: `${rustLevel * 0.6}px` }}>
+                                    </div>
+                                )}
+
+                                {/* Manyetik Karıştırıcı Balığı (Magnetic Flea) */}
+                                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center justify-center w-12 h-4 drop-shadow-md">
+                                    <div className={`w-6 h-2.5 bg-slate-100 rounded-full border border-slate-400 shadow-inner transition-all ${stirrerOn ? 'animate-[spin_0.15s_linear_infinite] blur-[0.5px] scale-110' : ''}`}></div>
+                                </div>
+
+                                {/* Demir Çivi */}
+                                <div className="absolute bottom-2 left-1/2 -translate-x-1/2 h-[60%] flex flex-col items-center justify-end z-20 transition-all duration-500" style={{ width: nailWidth + 'px' }}>
+                                    <div className="w-[140%] h-4 rounded-t-lg shadow-md transition-colors duration-500" style={{ backgroundColor: nailColor }}></div>
+                                    <div className="w-full flex-1 shadow-inner transition-colors duration-500 relative overflow-hidden" style={{ backgroundColor: nailColor }}>
+                                        {/* YENİ: Çukurcuk (Pitting) Korozyonu Efekti (Yüksek Tuzlulukta Devreye Girer) */}
+                                        {salinity > 30 && rustLevel > 5 && (protection === 'none' || protection === 'copper') && (
+                                            <div className="absolute inset-0 mix-blend-multiply" style={{
+                                                backgroundImage: 'radial-gradient(circle, #000 15%, transparent 25%)',
+                                                backgroundSize: '10px 14px',
+                                                backgroundPosition: '0 0, 5px 7px',
+                                                opacity: Math.min(0.9, (salinity / 100) * (rustLevel / 50))
+                                            }}></div>
+                                        )}
+                                        {rustLevel > 0 && (protection === 'none' || protection === 'copper') && (
+                                            <div className="absolute inset-0 transition-opacity duration-500" style={{
+                                                opacity: Math.min(1, rustLevel / 50),
+                                                background: `linear-gradient(to top, rgba(69, 26, 3, 1), rgba(124, 45, 18, 0.9) 40%, rgba(153, 56, 17, 0.7) 70%, transparent)`,
+                                                boxShadow: 'inset 0 0 8px rgba(0,0,0,0.6)'
+                                            }}>
+                                                <div className="absolute inset-0 opacity-40 mix-blend-overlay" style={{ 
+                                                    backgroundImage: 'radial-gradient(circle at 20% 30%, #290f01 1.5px, transparent 2px), radial-gradient(circle at 70% 60%, #451a03 2px, transparent 2.5px), radial-gradient(circle at 40% 80%, #7c2d12 1px, transparent 1.5px)', backgroundSize: '12px 14px' 
+                                                }}></div>
+                                            </div>
+                                        )}
+                                    </div>
+                                    <div className="w-0 h-0 border-l-[transparent] border-r-[transparent] border-t-[currentColor] transition-colors duration-500" 
+                                         style={{ borderLeftWidth: (nailWidth/2)+'px', borderRightWidth: (nailWidth/2)+'px', borderTopWidth: '20px', color: nailColor }}>
+                                    </div>
+                                </div>
+
+                                {(protection === 'cathodic' || protection === 'copper') && (
+                                    <>
+                                        <svg className="absolute inset-0 z-20 pointer-events-none" style={{ width: '100%', height: '100%', overflow: 'visible' }}>
+                                            <path d="M -56,168 L -56,-40 Q -56,-60 -36,-60 L 130,-60 Q 150,-60 150,-40 L 150,160" fill="none" stroke="#ef4444" strokeWidth="4" />
+                                        </svg>
+                                        <div className="absolute z-20 flex flex-col items-center" style={{ left: '-80px', top: '168px' }}>
+                                            <div className="w-2 h-2 bg-slate-400 border border-slate-600 rounded-t-sm absolute -top-2"></div>
+                                            <div className={`w-12 h-16 rounded-sm shadow-lg border-2 border-black/20 flex items-center justify-center font-bold text-xs ${protection === 'copper' ? 'bg-orange-600 text-orange-950' : 'bg-slate-300 text-slate-600'}`}>
+                                                {protection === 'copper' ? 'Cu' : 'Mg'}
+                                            </div>
+                                        </div>
+                                    </>
+                                )}
+
+                                <canvas ref={canvasRef} className="absolute inset-0 z-30 pointer-events-none"></canvas>
+
+                                {/* DİJİTAL pH METRE */}
+                                <div className="absolute z-20 flex flex-col items-center transition-all duration-500 origin-top drop-shadow-2xl scale-90 md:scale-100" style={{ right: '25px', top: '-15px', transform: 'rotate(5deg)' }}>
+                                    <div className="w-12 h-36 bg-gradient-to-b from-slate-800 to-slate-900 rounded-t-xl shadow-[0_15px_30px_rgba(0,0,0,0.8)] border border-slate-600 flex flex-col items-center p-1.5 relative z-20">
+                                        <div className="absolute -right-1 top-4 w-1.5 h-12 bg-slate-600 rounded-r-full border-y border-r border-slate-500 shadow-md"></div>
+                                        
+                                        <div className="w-full h-5 bg-fuchsia-600 rounded-t-lg mb-2 flex flex-col items-center justify-center shadow-[inset_0_2px_4px_rgba(255,255,255,0.3)]">
+                                            <span className="text-[7px] font-black text-white tracking-widest leading-none">pH PRO</span>
+                                        </div>
+                                        
+                                        <div className="w-full h-11 bg-[#a2c161] rounded border-[2px] border-slate-700 shadow-[inset_0_2px_6px_rgba(0,0,0,0.4)] flex flex-col justify-center items-center relative mb-3">
+                                            <span className="font-digital text-sm text-slate-900 font-bold tracking-wide" style={{ textShadow: '1px 1px 0px rgba(255,255,255,0.3)' }}>
+                                                {parseFloat(pH).toFixed(2)}
+                                            </span>
+                                            <span className="absolute bottom-0 right-1 text-[6px] font-bold text-slate-700 opacity-80">pH</span>
+                                        </div>
+                                        
+                                        <div className="flex flex-col gap-1.5 w-full px-1">
+                                            <button className="w-full h-3.5 bg-red-600 rounded shadow-md border border-red-800 flex items-center justify-center cursor-default"><span className="text-[6px] font-bold text-white">ON/OFF</span></button>
+                                            <button className="w-full h-3.5 bg-slate-600 rounded shadow-md border border-slate-800 flex items-center justify-center cursor-default"><span className="text-[6px] font-bold text-white">CAL</span></button>
+                                        </div>
+                                    </div>
+
+                                    <div className="w-4 h-32 bg-gradient-to-b from-slate-900 to-slate-800 border-x border-slate-700 z-10 -mt-2 flex flex-col items-center relative shadow-[inset_0_0_10px_rgba(0,0,0,0.8)]">
+                                        <div className="w-full h-0.5 bg-cyan-500/50 absolute top-12 shadow-[0_0_5px_rgba(6,182,212,0.8)]"></div>
+                                        <span className="absolute top-10 text-[5px] text-cyan-400/80 -left-6 font-bold">MAX</span>
+                                    </div>
+
+                                    <div className="relative -mt-1 z-10 flex flex-col items-center">
+                                        <div className="w-5 h-8 border-x-2 border-b-2 border-slate-700 rounded-b-full opacity-90 absolute top-0 z-20"></div>
+                                        <div className="w-3.5 h-5 bg-cyan-400/20 rounded-full border border-cyan-200/40 shadow-[0_0_12px_rgba(34,211,238,0.3)] backdrop-blur-md flex items-center justify-center mt-1 relative z-10">
+                                            <div className={`w-1.5 h-1.5 rounded-full shadow-[0_0_8px_currentColor] transition-colors duration-500 ${parseFloat(pH) > 8.2 ? 'bg-fuchsia-500 text-fuchsia-500' : 'bg-green-400 text-green-400'}`}></div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* ANALOG KADRANLI TERMOMETRE */}
+                                <div className="absolute bottom-6 -right-24 z-50 flex items-center scale-75 md:scale-90 origin-left transition-all duration-300">
+                                    <div className="w-16 h-3 bg-gradient-to-b from-slate-400 via-slate-200 to-slate-500 border-y border-l border-slate-500 rounded-l-full shadow-lg relative z-10"></div>
+                                    
+                                    <div className="relative -ml-2 w-28 h-28 bg-slate-200 border-4 border-slate-700 rounded-full shadow-[0_15px_35px_rgba(0,0,0,0.6)] flex items-center justify-center">
+                                        <div className="absolute inset-0 rounded-full bg-gradient-to-tr from-white/20 to-transparent pointer-events-none shadow-[inset_0_4px_10px_rgba(0,0,0,0.3)] z-30"></div>
+                                        
+                                        <svg className="absolute inset-0 w-full h-full drop-shadow-sm pointer-events-none" viewBox="0 0 100 100">
+                                            <circle cx="50" cy="50" r="42" fill="none" stroke="#94a3b8" strokeWidth="1" />
+                                            {Array.from({ length: 21 }).map((_, i) => {
+                                                const isMajor = i % 2 === 0;
+                                                const angle = -120 + (i * 12);
+                                                const rad = (angle - 90) * Math.PI / 180;
+                                                const x1 = 50 + (isMajor ? 36 : 39) * Math.cos(rad);
+                                                const y1 = 50 + (isMajor ? 36 : 39) * Math.sin(rad);
+                                                const x2 = 50 + 42 * Math.cos(rad);
+                                                const y2 = 50 + 42 * Math.sin(rad);
+                                                return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke={angle > 60 ? "#ef4444" : "#334155"} strokeWidth={isMajor ? "2" : "1"} />
+                                            })}
+                                        </svg>
+
+                                        <span className="absolute top-5 left-5 text-[9px] font-bold text-slate-700 rotate-[-45deg] font-mono pointer-events-none">0</span>
+                                        <span className="absolute top-2 left-1/2 -translate-x-1/2 text-[10px] font-bold text-slate-700 font-mono pointer-events-none">50</span>
+                                        <span className="absolute top-5 right-4 text-[9px] font-bold text-red-600 rotate-[45deg] font-mono pointer-events-none">100</span>
+
+                                        <div className="absolute bottom-4 bg-slate-950 px-2 py-0.5 rounded shadow-[inset_0_0_8px_rgba(0,0,0,0.8)] border border-slate-700 z-10">
+                                            <span className="font-digital text-red-500 text-sm tracking-widest leading-none block" style={{ textShadow: '0 0 8px rgba(239, 68, 68, 0.8)' }}>
+                                                {temperature.toString().padStart(2, '0')}°C
+                                            </span>
+                                        </div>
+
+                                        <div className="absolute w-1 h-12 bg-red-600 rounded-t-full origin-bottom transition-transform duration-700 ease-out z-20 shadow-md"
+                                             style={{ bottom: '50%', transform: `rotate(${-120 + (temperature * 2.4)}deg)` }}>
+                                            <div className="absolute -bottom-2 -left-1.5 w-4 h-4 bg-slate-800 rounded-full border-2 border-slate-300 shadow-md"></div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* DİJİTAL MULTİMETRE */}
+                                <div className="absolute z-40 flex items-center justify-center scale-90 md:scale-100 origin-bottom transition-all duration-300" style={{ left: '-150px', bottom: '15px' }}>
+                                    <div className="w-24 h-36 bg-yellow-500 rounded-xl shadow-[0_15px_30px_rgba(0,0,0,0.6)] border-b-4 border-r-4 border-yellow-700 flex flex-col items-center p-2 relative">
+                                        <div className="absolute top-0 left-0 w-full h-2 bg-yellow-400 rounded-t-xl opacity-60"></div>
+                                        
+                                        <div className="w-full h-12 bg-[#b2bca6] rounded border-[3px] border-slate-700 shadow-[inset_0_2px_8px_rgba(0,0,0,0.4)] flex flex-col justify-center items-end px-1 relative mb-2">
+                                            <span className="absolute top-0.5 left-1 text-[7px] font-bold text-slate-700 opacity-70">DC</span>
+                                            <span className="font-digital text-xl text-slate-900 tracking-wider font-bold" style={{ textShadow: '1px 1px 0px rgba(255,255,255,0.4)' }}>
+                                                {parseFloat(voltage).toFixed(2)}
+                                            </span>
+                                            <span className="absolute bottom-0.5 right-1 text-[8px] font-bold text-slate-700 opacity-80">V</span>
+                                        </div>
+                                        
+                                        <div className="w-12 h-12 bg-slate-800 rounded-full shadow-[0_2px_5px_rgba(0,0,0,0.5)] border-2 border-slate-600 flex items-center justify-center relative mb-auto">
+                                            <div className="w-8 h-8 bg-slate-700 rounded-full flex items-center justify-center rotate-[-30deg]">
+                                                <div className="w-1 h-3 bg-white rounded-full absolute top-1 shadow-sm"></div>
+                                            </div>
+                                            <span className="absolute top-1 left-1 text-[5px] text-white font-bold">V~</span>
+                                            <span className="absolute top-1 right-1 text-[5px] text-yellow-400 font-bold">V-</span>
+                                            <span className="absolute bottom-1 right-1 text-[5px] text-white font-bold">Ω</span>
+                                        </div>
+                                        
+                                        <div className="flex w-full justify-around px-1 pb-1">
+                                            <div className="flex flex-col items-center gap-0.5"><span className="text-[5px] font-bold text-slate-800">10A</span><div className="w-3.5 h-3.5 rounded-full bg-slate-900 border-[1.5px] border-slate-600 shadow-inner"></div></div>
+                                            <div className="flex flex-col items-center gap-0.5"><span className="text-[5px] font-bold text-slate-800">COM</span><div className="w-3.5 h-3.5 rounded-full bg-slate-900 border-[1.5px] border-slate-600 shadow-inner flex items-center justify-center"><div className="w-1.5 h-1.5 bg-black rounded-full"></div></div></div>
+                                            <div className="flex flex-col items-center gap-0.5"><span className="text-[5px] font-bold text-slate-800">VΩmA</span><div className="w-3.5 h-3.5 rounded-full bg-slate-900 border-[1.5px] border-slate-600 shadow-inner flex items-center justify-center"><div className="w-1.5 h-1.5 bg-red-600 rounded-full"></div></div></div>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <svg className="absolute inset-0 z-20 pointer-events-none" style={{ width: '100%', height: '100%', overflow: 'visible' }}>
+                                    <path d="M -102,365 C -102,440 20,420 135,180" fill="none" stroke="#1e293b" strokeWidth="2.5" strokeLinecap="round" />
+                                    <path d="M -76,365 C -76,460 40,440 165,200" fill="none" stroke="#ef4444" strokeWidth="2.5" strokeLinecap="round" />
+                                    <line x1="135" y1="180" x2="135" y2="240" stroke="#94a3b8" strokeWidth="3" strokeLinecap="round" />
+                                    <line x1="135" y1="180" x2="135" y2="200" stroke="#1e293b" strokeWidth="5" strokeLinecap="round" />
+                                    <line x1="165" y1="200" x2="165" y2="260" stroke="#94a3b8" strokeWidth="3" strokeLinecap="round" />
+                                    <line x1="165" y1="200" x2="165" y2="220" stroke="#ef4444" strokeWidth="5" strokeLinecap="round" />
+                                </svg>
+                            </div>
+
+                            {insightAlert && (
+                                <div className={`animate-popup absolute top-10 left-1/2 w-full max-w-lg ${currentAlertStyle.bg} border-2 ${currentAlertStyle.border} p-5 rounded-2xl shadow-[0_0_50px_rgba(0,0,0,0.8)] backdrop-blur-xl z-[100]`}>
+                                    <button onClick={() => setInsightAlert(null)} className={`absolute top-3 right-3 p-1 ${currentAlertStyle.btn} rounded-full transition-colors`}><i className="fa-solid fa-times"></i></button>
+                                    <div className="flex items-start gap-4 pr-6">
+                                        <i className={`fa-solid fa-bullseye text-3xl ${currentAlertStyle.icon} shrink-0 animate-pulse mt-1`}></i>
+                                        <div>
+                                            <h4 className={`${currentAlertStyle.title} font-extrabold mb-2 text-base tracking-wide uppercase`}>{insightAlert.title}</h4>
+                                            <p className={`${currentAlertStyle.text} text-sm leading-relaxed font-medium`}>{insightAlert.desc}</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {showRustTip && (
+                                <div className={`animate-popup absolute top-1/4 left-1/2 max-w-md bg-orange-950/90 border border-orange-500/50 p-4 rounded-2xl shadow-[0_0_40px_rgba(249,115,22,0.4)] backdrop-blur-md z-50 flex items-start gap-3`}>
+                                    <i className="fa-solid fa-exclamation-triangle text-orange-400 text-2xl shrink-0 animate-pulse mt-1"></i>
+                                    <div>
+                                        <h4 className="text-orange-300 font-extrabold mb-1 text-sm tracking-wide">DİKKAT: KÜTLE KAYBI VE ÇÖZÜNME!</h4>
+                                        <p className="text-orange-200/90 text-sm leading-relaxed">Demir atomları yükseltgenerek suya karışıyor. Pas tortuları dibe çöküyor ve çivinin kalınlığı azalıyor!</p>
+                                    </div>
+                                </div>
+                            )}
+
+                            {showIndicatorTip && (
+                                <div className={`animate-popup absolute top-4 right-4 max-w-sm bg-fuchsia-950/90 border border-fuchsia-500/50 p-4 rounded-2xl shadow-[0_0_30px_rgba(217,70,239,0.3)] backdrop-blur-md z-40 flex items-start gap-3`}>
+                                    <i className="fa-solid fa-eye text-fuchsia-400 text-2xl shrink-0 mt-1"></i>
+                                    <div>
+                                        <h4 className="text-fuchsia-300 font-extrabold mb-1 text-sm tracking-wide">FENOLFTALEİN İNDİKATÖRÜ</h4>
+                                        <p className="text-fuchsia-200/90 text-xs leading-relaxed">
+                                            Asidik/Nötr ortamda <b>renksiz</b>, Bazik (<MathText math={"\\text{pH} > 8.2"} katexLoaded={katexLoaded} />) ortamda <b>pembe</b> renk veren belirteçtir. 
+                                            Açığa çıkan <span className="font-bold text-fuchsia-300"><MathText math={"\\mathrm{OH}^{-}"} katexLoaded={katexLoaded} /></span> iyonları ortamı bazik yaparak suyu pembeye boyar.
+                                        </p>
+                                    </div>
+                                </div>
+                            )}
+
+                            {showEquations && (
+                                <div className={`animate-popup absolute top-[160px] right-6 w-[340px] bg-slate-900/95 border border-slate-700 p-4 rounded-2xl shadow-[0_0_40px_rgba(0,0,0,0.8)] backdrop-blur-xl z-50`}>
+                                    <h3 className="text-emerald-400 font-bold text-sm mb-3 flex items-center gap-2 border-b border-slate-700 pb-2">
+                                        <i className="fa-solid fa-vial"></i> Canlı Tepkime Denklemleri
+                                    </h3>
+                                    <div className="space-y-3">
+                                        <div>
+                                            <span className="text-slate-400 text-[10px] tracking-widest uppercase font-bold">Anot (Yükseltgenme):</span>
+                                            <div className="text-orange-400 font-medium text-sm bg-slate-950/80 p-2 rounded-lg mt-1 border border-slate-800 shadow-inner overflow-x-auto custom-scrollbar">
+                                                {protection === 'cathodic' ? <MathText math={"\\mathrm{Mg}_{(k)} \\rightarrow \\mathrm{Mg}^{2+}_{(suda)} + 2\\mathrm{e}^{-}"} block katexLoaded={katexLoaded} /> : 
+                                                 protection === 'zinc' ? <MathText math={"\\mathrm{Zn}_{(k)} \\rightarrow \\mathrm{Zn}^{2+}_{(suda)} + 2\\mathrm{e}^{-}"} block katexLoaded={katexLoaded} /> : 
+                                                 protection === 'paint' ? <div className="text-center text-slate-500 py-1">Tepkime Yok (Fiziksel Bariyer)</div> :
+                                                 <MathText math={"\\mathrm{Fe}_{(k)} \\rightarrow \\mathrm{Fe}^{2+}_{(suda)} + 2\\mathrm{e}^{-}"} block katexLoaded={katexLoaded} />}
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <span className="text-slate-400 text-[10px] tracking-widest uppercase font-bold">Katot (İndirgenme):</span>
+                                            <div className="text-blue-300 font-medium text-sm bg-slate-950/80 p-2 rounded-lg mt-1 border border-slate-800 shadow-inner overflow-x-auto custom-scrollbar">
+                                                {protection === 'paint' ? <div className="text-center text-slate-500 py-1">Tepkime Yok</div> : 
+                                                 <MathText math={"\\frac{1}{2}\\mathrm{O}_{2(g)} + \\mathrm{H}_2\\mathrm{O}_{(s)} + 2\\mathrm{e}^{-} \\rightarrow 2\\mathrm{OH}^{-}_{(suda)}"} block katexLoaded={katexLoaded} />}
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                            
+                        </div>
+
+                        {/* SAĞ: KONTROL PANELİ */}
+                        <div className="w-96 bg-slate-900 border-l border-slate-800 flex flex-col shrink-0 z-50 shadow-[-10px_0_30px_rgba(0,0,0,0.5)] relative">
+                            <div className="p-6 flex-1 overflow-y-auto custom-scrollbar space-y-8">
+                                
+                                <div className="space-y-3">
+                                    <div className="flex gap-2">
+                                        <button onClick={() => setIsRunning(!isRunning)} 
+                                            className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold transition-all ${
+                                            isRunning ? 'bg-red-500/10 text-red-500 hover:bg-red-500/20' : 'bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20'
+                                            }`}>
+                                            <i className={`fa-solid ${isRunning ? 'fa-pause' : 'fa-play'}`}></i>
+                                            {isRunning ? 'Tepkimeyi Durdur' : 'Tepkimeyi Başlat'}
+                                        </button>
+                                        <button onClick={resetSimulation} className="p-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition-all" title="Sıfırla">
+                                            <i className="fa-solid fa-redo"></i>
+                                        </button>
+                                    </div>
+                                    
+                                    <div className="flex bg-slate-950 rounded-xl p-1 border border-slate-800">
+                                        <div className="flex items-center justify-center px-3 text-slate-500">
+                                            <i className="fa-solid fa-fast-forward"></i>
+                                        </div>
+                                        {[1, 5, 10].map(speed => (
+                                            <button key={speed} onClick={() => setTimeScale(speed)}
+                                                className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all ${
+                                                timeScale === speed ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-800'
+                                                }`}>
+                                                {speed}x
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <div className="space-y-3">
+                                    <h2 className="text-xs font-bold text-slate-500 uppercase tracking-widest border-b border-slate-800 pb-2">Hazır Senaryolar</h2>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <button onClick={() => loadScenario('dry')} className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-semibold text-slate-300 transition-colors">Kuru Hava</button>
+                                        <button onClick={() => loadScenario('humid')} className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-semibold text-blue-300 transition-colors">Nemli Atmosfer</button>
+                                        <button onClick={() => loadScenario('salt')} className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-semibold text-orange-300 transition-colors">Deniz Suyu</button>
+                                        <button onClick={() => loadScenario('galvanic')} className="p-2 bg-amber-900/40 hover:bg-amber-800/60 border border-amber-700/50 rounded-lg text-xs font-bold text-amber-400 transition-colors">Galvanik (<MathText math={"\\mathrm{Fe}-\\mathrm{Cu}"} katexLoaded={katexLoaded} />)</button>
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div className={`bg-slate-950 p-3 rounded-xl border-2 shadow-inner relative overflow-hidden flex flex-col justify-center transition-all duration-300 ${isTargeted('voltage') ? 'border-yellow-400 shadow-[0_0_20px_rgba(250,204,21,0.5)] scale-105' : 'border-slate-800'}`}>
+                                        <span className={`text-[10px] font-bold flex items-center gap-1 mb-1 ${isTargeted('voltage') ? 'text-yellow-400' : 'text-slate-500'}`}>
+                                            <i className="fa-solid fa-bolt text-yellow-500"></i> VOLTMETRE
+                                        </span>
+                                        <div className="flex items-baseline gap-1 font-mono">
+                                            <span className={`text-2xl font-black ${parseFloat(voltage) !== 0 ? 'text-green-400 drop-shadow-[0_0_5px_rgba(74,222,128,0.5)]' : 'text-slate-600'}`}>
+                                                <MathText math={parseFloat(voltage) !== 0 ? `${parseFloat(voltage) > 0 ? '+' : ''}${voltage}\\mathrm{\\ V}` : `0.00\\mathrm{\\ V}`} katexLoaded={katexLoaded} />
+                                            </span>
+                                        </div>
+                                    </div>
+
+                                    <div className={`bg-slate-950 p-3 rounded-xl border-2 shadow-inner relative overflow-hidden flex flex-col justify-center transition-all duration-300 ${isTargeted('pH') ? 'border-fuchsia-400 shadow-[0_0_20px_rgba(217,70,239,0.5)] scale-105' : 'border-slate-800'}`}>
+                                        <div className="flex justify-between items-center mb-1">
+                                            <span className={`text-[10px] font-bold flex items-center gap-1 ${isTargeted('pH') ? 'text-fuchsia-400' : 'text-slate-500'}`}>
+                                                <i className="fa-solid fa-flask text-fuchsia-500"></i> DİJİTAL pH
+                                            </span>
+                                        </div>
+                                        <div className="flex items-baseline gap-1 font-mono mb-2">
+                                            <span className={`text-2xl font-black ${parseFloat(pH) > 8.2 ? 'text-fuchsia-400 drop-shadow-[0_0_5px_rgba(217,70,239,0.5)]' : 'text-slate-400'}`}>
+                                                <MathText math={`${pH}`} katexLoaded={katexLoaded} />
+                                            </span>
+                                        </div>
+                                        <div className="w-full h-1.5 rounded-full bg-gradient-to-r from-red-500 via-green-500 to-purple-600 relative">
+                                            <div className="absolute top-1/2 -translate-y-1/2 w-2 h-2 bg-white rounded-full shadow border border-slate-900 transition-all duration-300" style={{ left: `${Math.min(100, Math.max(0, (parseFloat(pH) / 14) * 100))}%` }}></div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* YENİ: Akustik Emisyon Monitörü (Osilaskop) */}
+                                <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 shadow-inner flex flex-col gap-2">
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest flex items-center gap-1">
+                                            <i className="fa-solid fa-wave-square text-green-500"></i> Akustik Sensör
+                                        </span>
+                                        <span className="text-[8px] text-green-500/70 font-mono animate-pulse font-bold tracking-widest">AKTİF</span>
+                                    </div>
+                                    <div className="w-full h-12 bg-[#020617] rounded border border-slate-700 relative overflow-hidden shadow-[inset_0_0_10px_rgba(0,0,0,1)]">
+                                        {/* Arka plan ızgarası (Grid) */}
+                                        <div className="absolute inset-0 opacity-20 pointer-events-none" style={{ backgroundImage: 'linear-gradient(#22c55e 1px, transparent 1px), linear-gradient(90deg, #22c55e 1px, transparent 1px)', backgroundSize: '10px 10px' }}></div>
+                                        <canvas ref={oscillatorCanvasRef} width={340} height={48} className="absolute inset-0 w-full h-full"></canvas>
+                                    </div>
+                                </div>
+
+                                <div className={`space-y-3 p-3 bg-slate-900 border rounded-xl transition-all ${isTargeted('rustLevel') ? 'border-orange-500 shadow-[0_0_15px_rgba(249,115,22,0.3)]' : 'border-slate-800 shadow-inner'}`}>
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-xs font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                                            <i className="fa-solid fa-chart-line text-orange-500"></i> Paslanma Oranı
+                                        </span>
+                                        <span className="text-xl font-black text-orange-500">
+                                            <MathText math={`\\% ${Math.round(rustLevel)}`} katexLoaded={katexLoaded} />
+                                        </span>
+                                    </div>
+                                    
+                                    <div className="w-full h-16 bg-slate-950 rounded-lg border border-slate-800 relative overflow-hidden">
+                                        <svg viewBox="0 0 100 40" className="w-full h-full preserve-3d" preserveAspectRatio="none">
+                                            <line x1="0" y1="10" x2="100" y2="10" stroke="#1e293b" strokeWidth="0.5" />
+                                            <line x1="0" y1="20" x2="100" y2="20" stroke="#1e293b" strokeWidth="0.5" />
+                                            <line x1="0" y1="30" x2="100" y2="30" stroke="#1e293b" strokeWidth="0.5" />
+                                            <polyline fill="none" stroke="#f97316" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" points={graphData.map((val, index) => `${(index / (graphData.length - 1)) * 100},${40 - (val / 100) * 40}`).join(' ')} />
+                                            <polygon fill="rgba(249, 115, 22, 0.1)" points={`0,40 ${graphData.map((val, index) => `${(index / (graphData.length - 1)) * 100},${40 - (val / 100) * 40}`).join(' ')} 100,40`} />
+                                        </svg>
+                                    </div>
+                                    <div className="h-2 w-full bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+                                        <div className="h-full bg-gradient-to-r from-orange-400 to-red-600 transition-all duration-300" style={{width: `${rustLevel}%`}} />
+                                    </div>
+                                </div>
+
+                                <div className={`space-y-3 p-3 bg-slate-900 border rounded-xl transition-all ${isTargeted('reactionRate') ? 'border-sky-500 shadow-[0_0_15px_rgba(14,165,233,0.3)]' : 'border-slate-800 shadow-inner'}`}>
+                                    <div className="flex justify-between items-center cursor-pointer select-none group" onClick={() => setShowRateGraph(!showRateGraph)}>
+                                        <span className="text-xs font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                                            <i className="fa-solid fa-tachometer-alt text-sky-500"></i> Tepkime Hızı
+                                        </span>
+                                        <div className="flex items-center gap-3">
+                                            <span className="text-xl font-black text-sky-500">
+                                                {reactionRate.toFixed(1)} <span className="text-[10px] text-slate-500 font-bold">µm/y</span>
+                                            </span>
+                                            <div className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors ${showRateGraph ? 'bg-sky-500/20 text-sky-400' : 'bg-slate-800 text-slate-400 group-hover:bg-slate-700'}`}>
+                                                <i className={`fa-solid fa-chevron-${showRateGraph ? 'up' : 'down'} text-xs transition-transform`}></i>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    
+                                    <div className="h-2 w-full bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+                                        <div className="h-full bg-gradient-to-r from-sky-400 to-blue-600 transition-all duration-300" style={{width: `${Math.min(100, reactionRate / 2)}%`}} />
+                                    </div>
+
+                                    <div className={`transition-all duration-300 overflow-hidden ${showRateGraph ? 'h-40 opacity-100 mt-2' : 'h-0 opacity-0 mt-0'}`}>
+                                        <div className="w-full h-36 bg-[#020617] rounded-lg border border-slate-700 relative p-2 shadow-inner flex flex-col">
+                                            <div className="text-[9px] font-bold text-sky-500/70 absolute top-2 left-8 font-mono">Hız (µm/y)</div>
+                                            
+                                            <div className="flex flex-1 mt-3 ml-1">
+                                                <div className="flex flex-col justify-between h-full text-[8px] text-slate-500 font-mono pb-4 pr-1 text-right w-6 shrink-0">
+                                                    <span>200</span>
+                                                    <span>100</span>
+                                                    <span>0</span>
+                                                </div>
+                                                
+                                                <div className="flex-1 relative border-l-2 border-b-2 border-slate-600 mb-4 h-full">
+                                                    <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full overflow-visible" preserveAspectRatio="none">
+                                                        <line x1="0" y1="0" x2="100" y2="0" stroke="#1e293b" strokeWidth="0.5" strokeDasharray="2" />
+                                                        <line x1="0" y1="50" x2="100" y2="50" stroke="#1e293b" strokeWidth="0.5" strokeDasharray="2" />
+                                                        <line x1="25" y1="0" x2="25" y2="100" stroke="#1e293b" strokeWidth="0.5" strokeDasharray="2" />
+                                                        <line x1="50" y1="0" x2="50" y2="100" stroke="#1e293b" strokeWidth="0.5" strokeDasharray="2" />
+                                                        <line x1="75" y1="0" x2="75" y2="100" stroke="#1e293b" strokeWidth="0.5" strokeDasharray="2" />
+
+                                                        <polyline fill="none" stroke="#0ea5e9" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" points={rateGraphData.map((val, index) => `${(index / (rateGraphData.length - 1)) * 100},${100 - (Math.min(200, val) / 200) * 100}`).join(' ')} />
+                                                        <polygon fill="rgba(14, 165, 233, 0.15)" points={`0,100 ${rateGraphData.map((val, index) => `${(index / (rateGraphData.length - 1)) * 100},${100 - (Math.min(200, val) / 200) * 100}`).join(' ')} 100,100`} />
+                                                        
+                                                        <circle cx="100" cy={100 - (Math.min(200, reactionRate) / 200) * 100} r="2.5" fill="#38bdf8" className="animate-pulse shadow-[0_0_5px_#38bdf8]" />
+                                                    </svg>
+                                                    
+                                                    <div className="absolute -bottom-4 right-0 text-[8px] text-slate-500 font-mono tracking-widest flex items-center gap-1">ZAMAN (t) <i className="fa-solid fa-arrow-right"></i></div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="space-y-5">
+                                    <h2 className="text-xs font-bold text-slate-500 uppercase tracking-widest border-b border-slate-800 pb-2">Ortam Değişkenleri</h2>
+                                    
+                                    <div className={`space-y-2 p-2 rounded-xl transition-all ${isTargeted('waterLevel') ? 'bg-blue-950/40 ring-2 ring-blue-500' : ''}`}>
+                                        <div className="flex justify-between text-sm">
+                                            <span className="flex items-center gap-2 text-blue-300"><i className="fa-solid fa-tint"></i> Su Seviyesi (<MathText math={"\\mathrm{H}_2\\mathrm{O}"} katexLoaded={katexLoaded} />)</span>
+                                            <span className="font-mono"><MathText math={`${waterLevel}\\mathrm{\\ mL}`} katexLoaded={katexLoaded} /></span>
+                                        </div>
+                                        <input type="range" min="0" max="100" value={waterLevel} onChange={(e)=>setWaterLevel(Number(e.target.value))} className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-blue-500" />
+                                    </div>
+
+                                    <div className={`space-y-2 p-2 rounded-xl transition-all ${isTargeted('oxygen') ? 'bg-sky-950/40 ring-2 ring-sky-500' : ''}`}>
+                                        <div className="flex justify-between text-sm">
+                                            <span className="flex items-center gap-2 text-sky-200">
+                                                <i className="fa-solid fa-wind"></i> Çözünmüş Oksijen (<MathText math={"\\mathrm{O}_2"} katexLoaded={katexLoaded} />)
+                                            </span>
+                                            <div className="flex items-center gap-2">
+                                                <div className={`w-1.5 h-1.5 rounded-full ${oxygen > 10 ? 'bg-sky-400 shadow-[0_0_5px_#38bdf8]' : 'bg-slate-700'}`}></div>
+                                                <span className="font-mono"><MathText math={`${oxygen}\\%`} katexLoaded={katexLoaded} /></span>
+                                            </div>
+                                        </div>
+                                        <input type="range" min="0" max="100" value={oxygen} onChange={(e)=>setOxygen(Number(e.target.value))} className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-sky-400" />
+                                    </div>
+
+                                    <div className={`space-y-2 p-2 rounded-xl transition-all ${isTargeted('salinity') ? 'bg-slate-800 ring-2 ring-slate-400' : ''}`}>
+                                        <div className="flex justify-between text-sm">
+                                            <span className="flex items-center gap-2 text-slate-300"><div className="w-3 h-3 bg-slate-300 rotate-45 rounded-sm"></div> Tuzluluk İyonu (<MathText math={"\\mathrm{NaCl}"} katexLoaded={katexLoaded} />)</span>
+                                            <span className="font-mono"><MathText math={`${salinity}\\mathrm{\\ g/L}`} katexLoaded={katexLoaded} /></span>
+                                        </div>
+                                        <input type="range" min="0" max="100" value={salinity} onChange={(e)=>setSalinity(Number(e.target.value))} className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-slate-300" />
+                                    </div>
+
+                                    <div className={`space-y-2 p-2 rounded-xl transition-all ${isTargeted('temperature') ? 'bg-red-950/40 ring-2 ring-red-500' : ''}`}>
+                                        <div className="flex justify-between text-sm">
+                                            <span className="flex items-center gap-2 text-red-400">
+                                                <i className="fa-solid fa-thermometer-half"></i> Ortam Sıcaklığı (<MathText math={"T"} katexLoaded={katexLoaded} />)
+                                            </span>
+                                            <div className="flex items-center gap-2">
+                                                <div className={`w-1.5 h-1.5 rounded-full transition-colors ${temperature > 25 ? 'bg-red-500 shadow-[0_0_5px_#ef4444]' : 'bg-slate-700'}`}></div>
+                                                <span className="font-mono"><MathText math={`${temperature}^{\\circ}\\mathrm{C}`} katexLoaded={katexLoaded} /></span>
+                                            </div>
+                                        </div>
+                                        <input type="range" min="0" max="100" value={temperature} onChange={(e)=>setTemperature(Number(e.target.value))} className="w-full h-2 bg-gradient-to-r from-blue-500 via-yellow-500 to-red-500 rounded-lg appearance-none cursor-pointer" />
+                                    </div>
+
+                                    <button onClick={() => setShowEquations(!showEquations)} className={`w-full p-3 rounded-lg text-sm font-bold flex items-center justify-between transition-all border ${showEquations ? 'bg-emerald-900/30 border-emerald-500 text-emerald-300 shadow-[0_0_15px_rgba(16,185,129,0.2)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}>
+                                        <span className="flex items-center gap-2"><i className={`fa-solid fa-vial ${showEquations ? 'text-emerald-400' : 'text-slate-500'}`}></i> Canlı Denklemleri Göster</span>
+                                        <div className={`w-8 h-4 rounded-full p-0.5 transition-colors ${showEquations ? 'bg-emerald-500' : 'bg-slate-700'}`}>
+                                            <div className={`w-3 h-3 bg-white rounded-full transition-transform ${showEquations ? 'translate-x-4' : 'translate-x-0'}`}></div>
+                                        </div>
+                                    </button>
+
+                                    <button onClick={() => setShowIndicator(!showIndicator)} className={`w-full p-3 rounded-lg text-sm font-bold flex items-center justify-between transition-all border ${showIndicator ? 'bg-fuchsia-900/30 border-fuchsia-500 text-fuchsia-300 shadow-[0_0_15px_rgba(217,70,239,0.2)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}>
+                                        <span className="flex items-center gap-2"><i className={`fa-solid fa-eye ${showIndicator ? 'text-fuchsia-400' : 'text-slate-500'}`}></i> Fenolftalein İndikatörü</span>
+                                        <div className={`w-8 h-4 rounded-full p-0.5 transition-colors ${showIndicator ? 'bg-fuchsia-500' : 'bg-slate-700'}`}>
+                                            <div className={`w-3 h-3 bg-white rounded-full transition-transform ${showIndicator ? 'translate-x-4' : 'translate-x-0'}`}></div>
+                                        </div>
+                                    </button>
+
+                                    <button onClick={() => {
+                                        setStirrerOn(!stirrerOn);
+                                        if(!stirrerOn) addLog("[İŞLEM] Manyetik karıştırıcı açıldı. Kinetik hız artıyor.");
+                                        else addLog("[İŞLEM] Manyetik karıştırıcı kapatıldı.");
+                                    }} className={`w-full p-3 rounded-lg text-sm font-bold flex items-center justify-between transition-all border ${stirrerOn ? 'bg-blue-900/30 border-blue-500 text-blue-300 shadow-[0_0_15px_rgba(59,130,246,0.2)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}>
+                                        <span className="flex items-center gap-2"><i className={`fa-solid fa-hurricane ${stirrerOn ? 'text-blue-400 animate-spin' : 'text-slate-500'}`}></i> Manyetik Karıştırıcı</span>
+                                        <div className={`w-8 h-4 rounded-full p-0.5 transition-colors ${stirrerOn ? 'bg-blue-500' : 'bg-slate-700'}`}>
+                                            <div className={`w-3 h-3 bg-white rounded-full transition-transform ${stirrerOn ? 'translate-x-4' : 'translate-x-0'}`}></div>
+                                        </div>
+                                    </button>
+                                </div>
+
+                                <div className="space-y-4">
+                                    <h2 className="text-xs font-bold text-slate-500 uppercase tracking-widest border-b border-slate-800 pb-2">Korunma Yöntemleri</h2>
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <button onClick={() => handleProtectionChange('none')} className={`p-4 rounded-xl text-sm font-bold flex flex-col items-center gap-2 transition-all border ${protection === 'none' ? 'bg-slate-800 border-slate-500 shadow-inner' : 'bg-slate-900 border-slate-800 text-slate-500 hover:border-slate-600'}`}>
+                                            <i className="fa-solid fa-exclamation-triangle text-xl"></i> Koruma Yok
+                                        </button>
+                                        <button onClick={() => handleProtectionChange('paint')} className={`p-4 rounded-xl text-sm font-bold flex flex-col items-center gap-2 transition-all border ${protection === 'paint' ? 'bg-red-900/30 border-red-500 text-red-400 shadow-[0_0_15px_rgba(239,68,68,0.2)]' : 'bg-slate-900 border-slate-800 text-slate-500 hover:border-slate-600'}`}>
+                                            <div className="w-5 h-5 rounded bg-red-500 shadow-lg"></div> Boya/Epoksi
+                                        </button>
+                                        <button onClick={() => handleProtectionChange('zinc')} className={`p-4 rounded-xl text-sm font-bold flex flex-col items-center gap-2 transition-all border ${protection === 'zinc' ? 'bg-indigo-900/30 border-indigo-400 text-indigo-300 shadow-[0_0_15px_rgba(129,140,248,0.2)]' : 'bg-slate-900 border-slate-800 text-slate-500 hover:border-slate-600'}`}>
+                                            <i className="fa-solid fa-shield-alt text-xl"></i> Galvaniz (<MathText math={"\\mathrm{Zn}"} katexLoaded={katexLoaded} />)
+                                        </button>
+                                        <button onClick={() => handleProtectionChange('cathodic')} className={`p-4 rounded-xl text-sm font-bold flex flex-col items-center gap-2 transition-all border ${protection === 'cathodic' ? 'bg-emerald-900/30 border-emerald-500 text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.2)]' : 'bg-slate-900 border-slate-800 text-slate-500 hover:border-slate-600'}`}>
+                                            <i className="fa-solid fa-bolt text-xl"></i> Kurban Anot (<MathText math={"\\mathrm{Mg}"} katexLoaded={katexLoaded} />)
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div className="mt-4 border border-slate-700 bg-slate-950 rounded-xl overflow-hidden shadow-inner flex flex-col h-40">
+                                    <div className="bg-slate-800/80 px-3 py-2 flex items-center gap-2 border-b border-slate-700">
+                                        <i className="fa-solid fa-terminal text-slate-400"></i>
+                                        <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">Sistem Günlüğü</span>
+                                    </div>
+                                    <div ref={logsContainerRef} className="flex-1 p-3 overflow-y-auto custom-scrollbar font-mono text-xs flex flex-col gap-1.5 scroll-smooth">
+                                        {logs.map((log, index) => (
+                                        <div key={index} className="flex gap-2">
+                                            <span className="text-emerald-500 font-bold shrink-0">[{log.time}]</span>
+                                            <span className="text-slate-400">{log.msg}</span>
+                                        </div>
+                                        ))}
+                                    </div>
+                                </div>
+
+                            </div>
+                        </div>
+
+                        <div className={`absolute bottom-0 left-0 w-[calc(100%-24rem)] bg-slate-900/95 backdrop-blur-xl border-t border-slate-700 transition-all duration-500 ease-in-out z-20 overflow-hidden flex flex-col
+                        ${showMicroscope ? 'h-48 translate-y-0 opacity-100' : 'h-0 translate-y-full opacity-0'}`}>
+                        
+                        <div className="px-4 py-2 border-b border-slate-800 flex justify-between items-center bg-slate-950">
+                            <span className="text-sm font-bold text-slate-300 flex items-center gap-2">
+                            <i className="fa-solid fa-microscope text-emerald-400"></i> Atomik Kesit Gözlemi (Metal-Su Arayüzü)
+                            </span>
+                        </div>
+                        
+                        <div className="flex-1 relative overflow-hidden flex">
+                            <div className="w-1/3 h-full bg-slate-700 relative flex flex-wrap content-start p-4 gap-2 border-r-4 border-slate-800">
+                                <span className="absolute bottom-2 left-2 text-slate-400 font-mono text-xs font-bold">KATI METAL (<MathText math={"\\mathrm{Fe}"} katexLoaded={katexLoaded} />)</span>
+                                {Array.from({length: 24}).map((_, i) => (
+                                    <div key={i} className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs bg-slate-400 text-slate-800 shadow-inner
+                                    ${(protection === 'none' || protection === 'copper') && rustLevel > 0 && i % 3 === 0 && isRunning ? 'animate-ping opacity-0' : 'opacity-100'}`}>
+                                    <MathText math={"\\mathrm{Fe}"} katexLoaded={katexLoaded} />
+                                    </div>
+                                ))}
+                            </div>
+
+                            <div className="flex-1 h-full bg-blue-900/30 relative overflow-hidden p-4">
+                                <span className="absolute bottom-2 right-2 text-blue-400 font-mono text-xs font-bold">ÇÖZELTİ (<MathText math={"\\mathrm{H}_2\\mathrm{O} + \\mathrm{O}_2"} katexLoaded={katexLoaded} />)</span>
+                                
+                                {( (protection === 'none' || protection === 'copper') && rustLevel > 0 && isRunning && waterLevel > 10) && (
+                                    <>
+                                    <div className="absolute top-1/4 left-10 animate-slide-right">
+                                        <div className="w-8 h-8 rounded-full bg-orange-500 flex items-center justify-center text-xs font-bold text-white shadow-[0_0_15px_#f97316] animate-[spin_3s_linear_infinite]">
+                                            <MathText math={"\\mathrm{Fe}^{2+}"} katexLoaded={katexLoaded} />
+                                        </div>
+                                    </div>
+                                    <div className="absolute top-2/4 left-20 animate-slide-right" style={{ animationDelay: '1s' }}>
+                                        <div className="w-8 h-8 rounded-full bg-orange-500 flex items-center justify-center text-xs font-bold text-white shadow-[0_0_15px_#f97316] animate-[spin_3s_linear_infinite]">
+                                            <MathText math={"\\mathrm{Fe}^{2+}"} katexLoaded={katexLoaded} />
+                                        </div>
+                                    </div>
+
+                                    <div className="absolute top-1/3 left-4 w-3 h-3 rounded-full bg-yellow-400 shadow-[0_0_10px_#facc15] animate-[ping_1s_linear_infinite] flex items-center justify-center text-[8px] text-yellow-900 font-bold">
+                                        <MathText math={"\\mathrm{e}^{-}"} katexLoaded={katexLoaded} />
+                                    </div>
+                                    <div className="absolute top-2/3 left-4 w-3 h-3 rounded-full bg-yellow-400 shadow-[0_0_10px_#facc15] animate-[ping_1.5s_linear_infinite_0.5s] flex items-center justify-center text-[8px] text-yellow-900 font-bold">
+                                        <MathText math={"\\mathrm{e}^{-}"} katexLoaded={katexLoaded} />
+                                    </div>
+                                    
+                                    <div className="absolute top-1/2 right-20 text-sky-200 font-mono text-sm animate-pulse flex items-center gap-2">
+                                        <MathText math={"\\frac{1}{2}\\mathrm{O}_2 + \\mathrm{H}_2\\mathrm{O} + 2\\mathrm{e}^{-} \\rightarrow 2\\mathrm{OH}^{-}"} katexLoaded={katexLoaded} />
+                                        {showIndicator && <span className="text-fuchsia-400 font-bold ml-2">(Pembe Renk!)</span>}
+                                    </div>
+                                    </>
+                                )}
+
+                                {protection === 'zinc' && (
+                                    <div className="absolute top-1/2 left-10 text-indigo-300 font-medium text-sm flex flex-col">
+                                    <span>Zn Kaplama Elektron Veriyor:</span> 
+                                    <span className="text-lg my-1"><MathText math={"\\mathrm{Zn} \\rightarrow \\mathrm{Zn}^{2+} + 2\\mathrm{e}^{-}"} katexLoaded={katexLoaded} /></span>
+                                    <span className="text-emerald-400 font-bold mt-1">Demir Atomları Güvende!</span>
+                                    </div>
+                                )}
+
+                                {protection === 'paint' && (
+                                    <div className="absolute inset-y-0 left-0 w-4 bg-red-500/80 shadow-[0_0_20px_#ef4444]"></div>
+                                )}
+                            </div>
+                        </div>
+                        </div>
+
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
